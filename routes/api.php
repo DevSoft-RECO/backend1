@@ -11,13 +11,42 @@ use App\Http\Controllers\IncidenteController;
 use App\Http\Controllers\InventarioSoftwareController;
 use App\Http\Controllers\Eventos\EventCategoryController;
 use App\Http\Controllers\Eventos\EventController;
+use App\Http\Controllers\SSOAuthController;
 use App\Http\Controllers\UserController;
+
+// Rutas SSO con Cookies HttpOnly (canje PKCE S2S y cierre de sesión)
+Route::post('/sso/exchange', [SSOAuthController::class, 'exchange']);
+Route::post('/sso/logout', [SSOAuthController::class, 'logout']);
 
 // Asegúrate de que el middleware 'sso' esté registrado en bootstrap/app.php
 Route::middleware('sso')->group(function () {
     Route::get('/me', function (Request $request) {
-        return response()->json($request->user());
+        $response = response()->json($request->user());
+
+        // Auto-regenera la cookie CSRF prefijada si el usuario entró con cookie HttpOnly pero falta XSRF
+        $ssoCookieName = (string) config('services.app_madre.sso_cookie', 'inventarioit_sso_token');
+        $xsrfCookieName = (string) config('services.app_madre.xsrf_cookie', 'inventarioit_xsrf_token');
+
+        if ($request->cookie($ssoCookieName) && !$request->cookie($xsrfCookieName)) {
+            $response->withCookie(cookie(
+                $xsrfCookieName,
+                \Illuminate\Support\Str::random(40),
+                (int) config('session.lifetime', 120),
+                (string) config('session.path', '/'),
+                config('session.domain'),
+                (bool) config('session.secure', false),
+                false,
+                false,
+                (string) config('session.same_site', 'lax')
+            ));
+        }
+
+        return $response;
     });
+
+    // Proxies S2S hacia App Madre (Sockets Reverb y Heartbeat de Inactividad)
+    Route::post('/broadcasting/auth', [SSOAuthController::class, 'broadcastingAuth']);
+    Route::post('/sso/heartbeat', [SSOAuthController::class, 'heartbeat']);
 
     Route::get('/users', [UserController::class, 'index']);
 
@@ -38,7 +67,8 @@ Route::middleware('sso')->group(function () {
     Route::apiResource('events', EventController::class);
 
     // Ruta personalizada para historial de incidentes
-    Route::get('/inventarios/{id}/incidentes', [IncidenteController::class, 'byInventario']);
+    Route::get('/inventarios/{id}/incidentes', [IncidenteController::class, 'byInventario'])
+        ->whereNumber('id');
 });
 
 // === BACKUP SYSTEM ===

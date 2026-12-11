@@ -8,25 +8,40 @@ use Symfony\Component\HttpFoundation\Response;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Auth\GenericUser; 
 
 class ValidateSSO
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $token = $request->bearerToken();
+        $ssoCookieName = (string) config('services.app_madre.sso_cookie', 'inventarioit_sso_token');
+        $xsrfCookieName = (string) config('services.app_madre.xsrf_cookie', 'inventarioit_xsrf_token');
+
+        $cookieToken = $request->cookie($ssoCookieName);
+        $bearerToken = $request->bearerToken();
+        $usingCookie = is_string($cookieToken) && $cookieToken !== '';
+        $token = $usingCookie ? $cookieToken : $bearerToken;
 
         if (!$token) {
-            return response()->json(['message' => 'Token requerido'], 401);
+            return response()->json(['message' => 'No autenticado.'], 401);
+        }
+
+        // Protección CSRF cuando la autenticación proviene de cookie HttpOnly
+        if ($usingCookie && !in_array($request->method(), ['GET', 'HEAD', 'OPTIONS'], true)) {
+            $xsrfCookie = (string) $request->cookie($xsrfCookieName, '');
+            $xsrfHeader = urldecode((string) $request->header('X-XSRF-TOKEN', ''));
+
+            if ($xsrfCookie === '' || $xsrfHeader === '' || !hash_equals($xsrfCookie, $xsrfHeader)) {
+                return response()->json(['message' => 'CSRF token inválido o ausente.'], 419);
+            }
         }
 
         try {
             $publicKeyPath = storage_path('oauth-public.key');
-            
+
             if (!file_exists($publicKeyPath)) {
                 throw new \Exception("Falta llave pública en servidor hijo");
             }
-            
+
             $publicKey = file_get_contents($publicKeyPath);
             JWT::$leeway = 60; // Margen de error para relojes desincronizados
 
@@ -40,48 +55,47 @@ class ValidateSSO
 
             if ($shouldSync || !$userExists) {
                 // 2. Sincronización con la Madre (Solo en Login o Usuario Nuevo)
-                $motherUrl = config('services.app_madre.url', 'http://localhost:8000');
+                $motherUrl = rtrim((string) config('services.app_madre.url', 'http://localhost:8000'), '/');
                 $response = \Illuminate\Support\Facades\Http::withToken($token)
                     ->acceptJson()
+                    ->timeout(10)
                     ->get("{$motherUrl}/api/me");
 
                 if ($response->failed()) {
                     \Illuminate\Support\Facades\Log::error("SSO Validation Failed", [
                         'status' => $response->status(),
-                        'body' => $response->body(),
-                        'token_preview' => substr($token, 0, 10) . '...'
+                        'user_id' => $userId,
                     ]);
                     throw new \Exception("No se pudo validar la sesión con la Madre: " . $response->status());
                 }
 
                 $userData = $response->json();
-                \Illuminate\Support\Facades\Log::info("SSO Mother App Data (JIT Sync)", ['data' => $userData]);
-                
+
                 if (isset($userData['data'])) {
                     $userData = $userData['data']; // Desempaquetar si viene en un Resource
                 }
 
                 // 3. CRÍTICO: "Aplanar" Arrays de Objetos Spatie -> Strings puros
                 if (isset($userData['roles']) && is_array($userData['roles'])) {
-                    $userData['roles'] = array_map(function($r) { 
-                        return is_array($r) ? ($r['name'] ?? $r) : (is_object($r) ? ($r->name ?? $r) : $r); 
+                    $userData['roles'] = array_map(function ($r) {
+                        return is_array($r) ? ($r['name'] ?? $r) : (is_object($r) ? ($r->name ?? $r) : $r);
                     }, $userData['roles']);
                 }
                 if (isset($userData['permisos']) && is_array($userData['permisos'])) {
-                    $userData['permisos'] = array_map(function($p) { 
-                        return is_array($p) ? ($p['name'] ?? $p) : (is_object($p) ? ($p->name ?? $p) : $p); 
+                    $userData['permisos'] = array_map(function ($p) {
+                        return is_array($p) ? ($p['name'] ?? $p) : (is_object($p) ? ($p->name ?? $p) : $p);
                     }, $userData['permisos']);
                 }
                 if (isset($userData['permissions']) && is_array($userData['permissions'])) {
-                     $userData['permissions'] = array_map(function($p) { 
-                        return is_array($p) ? ($p['name'] ?? $p) : (is_object($p) ? ($p->name ?? $p) : $p); 
+                    $userData['permissions'] = array_map(function ($p) {
+                        return is_array($p) ? ($p['name'] ?? $p) : (is_object($p) ? ($p->name ?? $p) : $p);
                     }, $userData['permissions']);
                 }
 
                 // 4. Sincronización por Espejo (Mirroring) en BD Local
                 try {
                     $user = \App\Models\User::find($userId);
-                    
+
                     $needsSave = !$user;
 
                     if (!$user) {
@@ -124,15 +138,7 @@ class ValidateSSO
                     }
 
                     if ($needsSave) {
-                        \Illuminate\Support\Facades\Log::info("SSO Mirroring Saving User", [
-                            'target_id' => $userId,
-                            'roles_to_save' => $newRoles
-                        ]);
                         $user->save();
-                        \Illuminate\Support\Facades\Log::info("SSO Mirroring Saved", [
-                            'saved_id' => $user->id,
-                            'saved_roles' => $user->roles_list
-                        ]);
                     }
 
                     Auth::setUser($user);
@@ -146,7 +152,7 @@ class ValidateSSO
             } else {
                 // 5. Autenticación Local Pasiva (Rápida y Offline en Navegación Cotidiana)
                 $user = \App\Models\User::find($userId);
-                
+
                 if (!$user) {
                     throw new \Exception("El usuario local no existe, se requiere sincronización inicial.");
                 }
@@ -154,12 +160,19 @@ class ValidateSSO
                 Auth::setUser($user);
             }
 
+            // 6. Control de Acceso Exclusivo para Administradores (Super Admin)
+            $roles = is_array($user->roles_list) ? $user->roles_list : [];
+            if (!in_array('Super Admin', $roles, true)) {
+                return response()->json([
+                    'message' => 'Acceso denegado. Se requiere el rol Super Admin.',
+                ], 403);
+            }
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::warning("SSO Unauthorized Access", [
                 'error' => $e->getMessage(),
                 'ip' => $request->ip()
             ]);
-            return response()->json(['message' => 'Acceso Denegado: ' . $e->getMessage()], 401);
+            return response()->json(['message' => 'Sesión inválida o expirada.'], 401);
         }
 
         return $next($request);
