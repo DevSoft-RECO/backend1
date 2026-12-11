@@ -35,7 +35,7 @@ class InventarioSoftwareController extends Controller
     {
         $validated = $request->validate([
             'nombre' => 'required|string|max:255',
-            'enlace' => 'nullable|string|max:255',
+            'enlace' => 'nullable|url:http,https|max:255',
             'descripcion' => 'nullable|string',
             'tipo' => 'required|string|max:255',
             'usuario' => 'nullable|string|max:255', // Alfanumérico según requerimiento, pero string abarca eso
@@ -64,7 +64,7 @@ class InventarioSoftwareController extends Controller
 
         $validated = $request->validate([
             'nombre' => 'sometimes|required|string|max:255',
-            'enlace' => 'nullable|string|max:255',
+            'enlace' => 'nullable|url:http,https|max:255',
             'descripcion' => 'nullable|string',
             'tipo' => 'sometimes|required|string|max:255',
             'usuario' => 'nullable|string|max:255',

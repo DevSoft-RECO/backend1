@@ -128,10 +128,10 @@ class InventarioController extends Controller
             // Procesar en chunks para no saturar memoria RAM
             Inventario::with(['agencia', 'categoria'])->chunk(100, function ($inventarios) use ($handle) {
                 foreach ($inventarios as $item) {
-                    fputcsv($handle, [
+                    $row = [
                         $item->id,
-                        $item->agencia ? $item->agencia->nombre : 'N/A', 
-                        $item->categoria ? $item->categoria->nombre : 'N/A', 
+                        $item->agencia ? $item->agencia->nombre : 'N/A',
+                        $item->categoria ? $item->categoria->nombre : 'N/A',
                         $item->codigo_activo,
                         $item->numero_serie,
                         $item->area,
@@ -155,8 +155,18 @@ class InventarioController extends Controller
                         $item->usuario_admin,
                         $item->pass_admin,
                         $item->observaciones,
-                        $item->created_at->toDateTimeString()
-                    ]);
+                        $item->created_at?->toDateTimeString(),
+                    ];
+
+                    // Protección contra CSV Formula Injection
+                    $safeRow = array_map(function ($value) {
+                        if (is_string($value) && $value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+                            return "'" . $value;
+                        }
+                        return $value;
+                    }, $row);
+
+                    fputcsv($handle, $safeRow);
                 }
             });
 
