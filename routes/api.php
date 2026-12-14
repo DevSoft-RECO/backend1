@@ -21,7 +21,8 @@ Route::post('/sso/logout', [SSOAuthController::class, 'logout']);
 // Asegúrate de que el middleware 'sso' esté registrado en bootstrap/app.php
 Route::middleware('sso')->group(function () {
     Route::get('/me', function (Request $request) {
-        $response = response()->json($request->user());
+        $user = $request->user()?->load('agencia');
+        $response = response()->json($user);
 
         // Auto-regenera la cookie CSRF prefijada si el usuario entró con cookie HttpOnly pero falta XSRF
         $ssoCookieName = (string) config('services.app_madre.sso_cookie', 'inventarioit_sso_token');

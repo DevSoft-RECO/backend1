@@ -30,6 +30,8 @@ class User extends Authenticatable
         'password',
         'avatar',
         'puesto',
+        'agencia_id',
+        'nombre_agencia',
         'roles_list',
         'permisos_list',
     ];
@@ -62,6 +64,11 @@ class User extends Authenticatable
     public function getPermisosAttribute()
     {
         return $this->getAttribute('permisos_list') ?? [];
+    }
+
+    public function agencia()
+    {
+        return $this->belongsTo(Agencia::class, 'agencia_id', 'agencia_madre_id');
     }
 
     /**

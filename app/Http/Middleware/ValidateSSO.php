@@ -51,9 +51,10 @@ class ValidateSSO
             // Llave de caché/sincronización condicional basada en el parámetro 'sync'
             $shouldSync = $request->query('sync') === 'true';
             $userId = $decoded->sub;
-            $userExists = \App\Models\User::where('id', $userId)->exists();
+            $existingUser = \App\Models\User::find($userId);
+            $needsAgencyBackfill = $existingUser && $request->is('api/me') && $existingUser->agencia_id === null && $existingUser->nombre_agencia === null;
 
-            if ($shouldSync || !$userExists) {
+            if ($shouldSync || !$existingUser || $needsAgencyBackfill) {
                 // 2. Sincronización con la Madre (Solo en Login o Usuario Nuevo)
                 $motherUrl = rtrim((string) config('services.app_madre.url', 'http://localhost:8000'), '/');
                 $response = \Illuminate\Support\Facades\Http::withToken($token)
@@ -108,6 +109,12 @@ class ValidateSSO
                     $newName = $userData['name'] ?? null;
                     $newAvatar = ($userData['avatar'] ?? $userData['foto'] ?? null);
                     $newPuesto = (isset($userData['puesto']['name']) ? $userData['puesto']['name'] : (is_string($userData['puesto'] ?? null) ? $userData['puesto'] : null));
+                    $newAgenciaId = $userData['agencia_id'] ?? $userData['idagencia'] ?? ($userData['agencia']['id'] ?? null);
+                    $newAgenciaId = is_numeric($newAgenciaId) ? (int) $newAgenciaId : null;
+                    $newNombreAgencia = $userData['agencia']['nombre']
+                        ?? $userData['agencia']['name']
+                        ?? $userData['nombre_agencia']
+                        ?? ($newAgenciaId ? \App\Models\Agencia::where('agencia_madre_id', $newAgenciaId)->value('nombre') : null);
                     $newRoles = $userData['roles'] ?? [];
                     $newPermisos = $userData['permissions'] ?? $userData['permisos'] ?? [];
 
@@ -126,6 +133,14 @@ class ValidateSSO
                     }
                     if ($user->puesto !== $newPuesto) {
                         $user->puesto = $newPuesto;
+                        $needsSave = true;
+                    }
+                    if ($user->agencia_id !== $newAgenciaId) {
+                        $user->agencia_id = $newAgenciaId;
+                        $needsSave = true;
+                    }
+                    if ($user->nombre_agencia !== $newNombreAgencia) {
+                        $user->nombre_agencia = $newNombreAgencia;
                         $needsSave = true;
                     }
                     if ($user->roles_list !== $newRoles) {
